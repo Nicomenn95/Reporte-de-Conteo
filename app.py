@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import io
 import calendar
+import openpyxl
 from openpyxl.styles import PatternFill, Font, Alignment
 from openpyxl.utils import get_column_letter
 
@@ -17,7 +18,7 @@ with col2:
     file_resumen = st.file_uploader("2️⃣ Sube el RESUMEN DE AGENCIAS", type=["xlsx", "xls"])
 
 if file_dinamica and file_resumen:
-    with st.spinner("Cuadrando devoluciones y construyendo el Excel idéntico al manual..."):
+    with st.spinner("Cuadrando devoluciones, inyectando fórmulas y aplicando estilos..."):
         try:
             # --- 1. LECTURA Y LIMPIEZA ---
             df_ventas = pd.read_excel(file_dinamica, sheet_name='Reporte resumen de ventas')
@@ -31,11 +32,9 @@ if file_dinamica and file_resumen:
                 'Unnamed: 15': 'Dev_Fenix'
             })
             
-            # Normalizar fechas
             df_ventas['Fecha_dt'] = pd.to_datetime(df_ventas['Fecha de venta'], dayfirst=True, errors='coerce')
             df_devs['Fecha_dt'] = pd.to_datetime(df_devs['Fecha de devolucion'], dayfirst=True, errors='coerce')
             
-            # Determinar el mes a partir de los datos
             fecha_min = df_ventas['Fecha_dt'].min()
             if pd.isna(fecha_min):
                 fecha_min = df_devs['Fecha_dt'].min()
@@ -46,22 +45,24 @@ if file_dinamica and file_resumen:
             rango_fechas = pd.date_range(start=mes_inicio, end=mes_fin)
 
             # --- 2. ALGORITMO DE CUADRATURA DE MARCAS EN DEVOLUCIONES ---
-            # A) Cruce directo con ventas
             cruce_ventas = df_ventas[['Código pasaje', 'Marca']].dropna().drop_duplicates(subset=['Código pasaje'])
             df_devs = df_devs.merge(cruce_ventas, on='Código pasaje', how='left')
             
-            # B) Calce de devoluciones huérfanas usando el Resumen
             for agencia in df_devs['Agencia de devolución'].dropna().unique():
                 res_agencia = df_res[df_res['Agencia'] == agencia]
                 if res_agencia.empty: continue
                 
+                # Leemos las metas de las 3 marcas para evitar sobrecargar a Nacional
+                meta_nac = abs(pd.to_numeric(res_agencia['Dev_Nacional'].iloc[0], errors='coerce')) if pd.notna(res_agencia['Dev_Nacional'].iloc[0]) else 0
                 meta_inter = abs(pd.to_numeric(res_agencia['Dev_Inter'].iloc[0], errors='coerce')) if pd.notna(res_agencia['Dev_Inter'].iloc[0]) else 0
                 meta_fenix = abs(pd.to_numeric(res_agencia['Dev_Fenix'].iloc[0], errors='coerce')) if pd.notna(res_agencia['Dev_Fenix'].iloc[0]) else 0
                 
                 devs_agencia = df_devs[df_devs['Agencia de devolución'] == agencia]
+                ya_nac = devs_agencia[devs_agencia['Marca'] == 'Buses Ahumada']['Valor devolución/anulación'].sum()
                 ya_inter = devs_agencia[devs_agencia['Marca'] == 'Ahumada Inter']['Valor devolución/anulación'].sum()
                 ya_fenix = devs_agencia[devs_agencia['Marca'] == 'Fenix Internacional']['Valor devolución/anulación'].sum()
                 
+                falta_nac = max(0, meta_nac - ya_nac)
                 falta_inter = max(0, meta_inter - ya_inter)
                 falta_fenix = max(0, meta_fenix - ya_fenix)
                 
@@ -74,24 +75,25 @@ if file_dinamica and file_resumen:
                     elif falta_inter >= monto and monto > 0:
                         df_devs.at[idx, 'Marca'] = 'Ahumada Inter'
                         falta_inter -= monto
+                    elif falta_nac >= monto and monto > 0:
+                        df_devs.at[idx, 'Marca'] = 'Buses Ahumada'
+                        falta_nac -= monto
                     else:
                         df_devs.at[idx, 'Marca'] = 'Buses Ahumada' 
             
             df_devs['Marca'] = df_devs['Marca'].fillna('Buses Ahumada')
             
-            # Renombrar marcas para que calcen con los títulos de tu Excel
-            df_ventas['Marca'] = df_ventas['Marca'].replace({'Buses Ahumada': 'Ahumada Nacional', 'Ahumada Inter': 'AHUMADA INTERNACIONAL', 'Fenix Internacional': 'FENIX INTERNACIONAL'})
-            df_devs['Marca'] = df_devs['Marca'].replace({'Buses Ahumada': 'Ahumada Nacional', 'Ahumada Inter': 'AHUMADA INTERNACIONAL', 'Fenix Internacional': 'FENIX INTERNACIONAL'})
+            mapping_marcas = {'Buses Ahumada': 'Ahumada Nacional', 'Ahumada Inter': 'AHUMADA INTERNACIONAL', 'Fenix Internacional': 'FENIX INTERNACIONAL'}
+            df_ventas['Marca'] = df_ventas['Marca'].replace(mapping_marcas)
+            df_devs['Marca'] = df_devs['Marca'].replace(mapping_marcas)
 
             # --- 3. CONSTRUCCIÓN DEL EXCEL ---
             output = io.BytesIO()
-            import openpyxl
             wb = openpyxl.Workbook()
             wb.remove(wb.active)
             
-            # Estilos idénticos a tu reporte
             cyan_fill = PatternFill(start_color="00FFFF", end_color="00FFFF", fill_type="solid")
-            brand_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid") # Celeste claro
+            brand_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
             header_font = Font(bold=True)
             center_align = Alignment(horizontal="center", vertical="center")
             
@@ -112,162 +114,125 @@ if file_dinamica and file_resumen:
                     if v_marca.empty and d_marca.empty:
                         continue 
                     
-                    # Precios usando 'Valor de venta' para ventas y 'Valor devolución/anulación' para cancelaciones
                     precios_ventas = sorted([p for p in v_marca['Valor de venta'].dropna().unique() if p > 0])
                     precios_devs = sorted([p for p in d_marca['Valor devolución/anulación'].dropna().unique()])
                     
+                    # Definición de índices de columnas
+                    col_v_fecha = col_offset
+                    col_v_qty_start = col_v_fecha + 1
+                    col_v_qty_end = col_v_fecha + len(precios_ventas)
+                    col_v_suma = col_v_qty_end + 1
+                    col_v_total = col_v_suma + 1
+                    
+                    col_d_fecha = col_v_total + 1
+                    col_d_qty_start = col_d_fecha + 1
+                    col_d_qty_end = col_d_fecha + len(precios_devs)
+                    col_d_suma = col_d_qty_end + 1
+                    col_d_total = col_d_suma + 1
+                    col_egresos = col_d_total + 1
+                    col_neto = col_egresos + 1
+
                     # --- ENCABEZADOS ---
-                    len_v = len(precios_ventas) + 3 # Fecha, precios, Suma total, Total CLP
-                    len_d = len(precios_devs) + 5   # Fecha, precios, Suma, Dev total, Egresos, Neto
-                    
                     # 1. Título Marca
-                    ws.merge_cells(start_row=1, start_column=col_offset, end_row=1, end_column=col_offset + len_v + len_d - 1)
-                    c_marca = ws.cell(row=1, column=col_offset, value=marca)
-                    c_marca.font = header_font
-                    c_marca.fill = brand_fill
-                    c_marca.alignment = center_align
+                    ws.merge_cells(start_row=1, start_column=col_v_fecha, end_row=1, end_column=col_neto)
+                    c_marca = ws.cell(row=1, column=col_v_fecha, value=marca)
+                    c_marca.font, c_marca.fill, c_marca.alignment = header_font, brand_fill, center_align
                     
-                    # 2. Subtítulos (VENTAS y DEVOLUCIONES)
-                    ws.merge_cells(start_row=2, start_column=col_offset, end_row=2, end_column=col_offset + len_v - 1)
-                    c_ventas = ws.cell(row=2, column=col_offset, value="VENTAS")
-                    c_ventas.font = header_font
-                    c_ventas.fill = cyan_fill
-                    c_ventas.alignment = center_align
+                    # 2. Subtítulos
+                    ws.merge_cells(start_row=2, start_column=col_v_fecha, end_row=2, end_column=col_v_total)
+                    c_ventas = ws.cell(row=2, column=col_v_fecha, value="VENTAS")
+                    c_ventas.font, c_ventas.fill, c_ventas.alignment = header_font, cyan_fill, center_align
                     
-                    col_dev_start = col_offset + len_v
-                    ws.merge_cells(start_row=2, start_column=col_dev_start, end_row=2, end_column=col_dev_start + len_d - 1)
-                    c_devs = ws.cell(row=2, column=col_dev_start, value="DEVOLUCIONES")
-                    c_devs.font = header_font
-                    c_devs.fill = cyan_fill
-                    c_devs.alignment = center_align
+                    ws.merge_cells(start_row=2, start_column=col_d_fecha, end_row=2, end_column=col_neto)
+                    c_devs = ws.cell(row=2, column=col_d_fecha, value="DEVOLUCIONES")
+                    c_devs.font, c_devs.fill, c_devs.alignment = header_font, cyan_fill, center_align
                     
                     # 3. Columnas
-                    c_idx = col_offset
-                    # -- Ventas --
-                    for val in ["Fecha de venta"] + precios_ventas + ["Suma total", "Total Venta CLP"]:
-                        c = ws.cell(row=3, column=c_idx, value=val)
-                        c.font = header_font
-                        c.fill = cyan_fill
-                        ws.column_dimensions[get_column_letter(c_idx)].width = 15 if "Fecha" in str(val) or "Total" in str(val) else 8
-                        c_idx += 1
+                    headers_v = ["Fecha de venta"] + precios_ventas + ["Suma total", "Total Venta CLP"]
+                    for i, val in enumerate(headers_v):
+                        c = ws.cell(row=3, column=col_v_fecha + i, value=val)
+                        c.font, c.fill = header_font, cyan_fill
+                        ws.column_dimensions[get_column_letter(col_v_fecha + i)].width = 15 if "Fecha" in str(val) or "Total" in str(val) else 8
                         
-                    # -- Devoluciones --
-                    for val in ["Fecha de devolucion"] + precios_devs + ["Suma total", "Devolucion total", "Egresos/ingresos", "Total Neto"]:
-                        c = ws.cell(row=3, column=c_idx, value=val)
-                        c.font = header_font
-                        c.fill = cyan_fill
-                        ws.column_dimensions[get_column_letter(c_idx)].width = 16 if "Fecha" in str(val) or "Total" in str(val) or "Egreso" in str(val) else 8
-                        c_idx += 1
+                    headers_d = ["Fecha de devolucion"] + precios_devs + ["Suma total", "Devolucion total", "Egresos/ingresos", "Total Neto"]
+                    for i, val in enumerate(headers_d):
+                        c = ws.cell(row=3, column=col_d_fecha + i, value=val)
+                        c.font, c.fill = header_font, cyan_fill
+                        ws.column_dimensions[get_column_letter(col_d_fecha + i)].width = 16 if "Fecha" in str(val) or "Total" in str(val) or "Egreso" in str(val) else 8
                     
-                    # --- DATOS DIARIOS (1 al 31) ---
+                    # --- DATOS DIARIOS CON FÓRMULAS AUTOMÁTICAS ---
                     r_idx = 4
-                    suma_qty_v_tot = {p: 0 for p in precios_ventas}
-                    suma_qty_d_tot = {p: 0 for p in precios_devs}
-                    gran_total_v_clp = 0
-                    gran_total_d_clp = 0
-                    gran_suma_v = 0
-                    gran_suma_d = 0
-                    
                     for fecha in rango_fechas:
                         v_dia = v_marca[v_marca['Fecha_dt'] == fecha]
                         d_dia = d_marca[d_marca['Fecha_dt'] == fecha]
                         
-                        c_idx = col_offset
+                        # --- Ventas ---
+                        c = ws.cell(row=r_idx, column=col_v_fecha, value=fecha.strftime('%d-%m-%Y'))
+                        c.fill = cyan_fill # Color vertical
                         
-                        # Ventas
-                        ws.cell(row=r_idx, column=c_idx, value=fecha.strftime('%d-%m-%Y'))
-                        c_idx += 1
-                        
-                        suma_v = 0
-                        total_v_clp = 0
-                        for p in precios_ventas:
+                        for i, p in enumerate(precios_ventas):
                             qty = len(v_dia[v_dia['Valor de venta'] == p])
-                            if qty > 0: ws.cell(row=r_idx, column=c_idx, value=qty)
-                            suma_qty_v_tot[p] += qty
-                            suma_v += qty
-                            total_v_clp += (qty * p)
-                            c_idx += 1
-                            
-                        ws.cell(row=r_idx, column=c_idx, value=suma_v if suma_v > 0 else "")
-                        gran_suma_v += suma_v
-                        c_idx += 1
-                        ws.cell(row=r_idx, column=c_idx, value=total_v_clp if total_v_clp > 0 else "")
-                        gran_total_v_clp += total_v_clp
-                        c_idx += 1
+                            if qty > 0: ws.cell(row=r_idx, column=col_v_qty_start + i, value=qty)
+                                
+                        if precios_ventas:
+                            ws.cell(row=r_idx, column=col_v_suma, value=f"=SUM({get_column_letter(col_v_qty_start)}{r_idx}:{get_column_letter(col_v_qty_end)}{r_idx})")
+                            f_parts = [f"({get_column_letter(col_v_qty_start + i)}{r_idx}*{p})" for i, p in enumerate(precios_ventas)]
+                            ws.cell(row=r_idx, column=col_v_total, value="=" + "+".join(f_parts))
+                        else:
+                            ws.cell(row=r_idx, column=col_v_suma, value=0)
+                            ws.cell(row=r_idx, column=col_v_total, value=0)
                         
-                        # Devoluciones
-                        ws.cell(row=r_idx, column=c_idx, value=fecha.strftime('%d-%m-%Y'))
-                        c_idx += 1
+                        # --- Devoluciones ---
+                        c = ws.cell(row=r_idx, column=col_d_fecha, value=fecha.strftime('%d-%m-%Y'))
+                        c.fill = cyan_fill # Color vertical
                         
-                        suma_d = 0
-                        total_d_clp = 0
-                        for p in precios_devs:
+                        for i, p in enumerate(precios_devs):
                             qty = len(d_dia[d_dia['Valor devolución/anulación'] == p])
-                            if qty > 0: ws.cell(row=r_idx, column=c_idx, value=qty)
-                            suma_qty_d_tot[p] += qty
-                            suma_d += qty
-                            total_d_clp += (qty * p)
-                            c_idx += 1
-                            
-                        ws.cell(row=r_idx, column=c_idx, value=suma_d if suma_d > 0 else "")
-                        gran_suma_d += suma_d
-                        c_idx += 1
-                        ws.cell(row=r_idx, column=c_idx, value=total_d_clp if total_d_clp > 0 else "")
-                        gran_total_d_clp += total_d_clp
-                        c_idx += 1
+                            if qty > 0: ws.cell(row=r_idx, column=col_d_qty_start + i, value=qty)
+                                
+                        if precios_devs:
+                            ws.cell(row=r_idx, column=col_d_suma, value=f"=SUM({get_column_letter(col_d_qty_start)}{r_idx}:{get_column_letter(col_d_qty_end)}{r_idx})")
+                            f_parts = [f"({get_column_letter(col_d_qty_start + i)}{r_idx}*{p})" for i, p in enumerate(precios_devs)]
+                            ws.cell(row=r_idx, column=col_d_total, value="=" + "+".join(f_parts))
+                        else:
+                            ws.cell(row=r_idx, column=col_d_suma, value=0)
+                            ws.cell(row=r_idx, column=col_d_total, value=0)
                         
-                        # Egresos/Ingresos (Se deja vacío como en la plantilla)
-                        c_idx += 1
+                        # Egresos/Ingresos (Queda nulo de base para no romper cálculos, llenable manual)
+                        ws.cell(row=r_idx, column=col_egresos, value=None) 
                         
                         # Total Neto
-                        neto = total_v_clp - total_d_clp
-                        if neto != 0: ws.cell(row=r_idx, column=c_idx, value=neto)
+                        f_neto = f"={get_column_letter(col_v_total)}{r_idx}-{get_column_letter(col_d_total)}{r_idx}+{get_column_letter(col_egresos)}{r_idx}"
+                        c_neto = ws.cell(row=r_idx, column=col_neto, value=f_neto)
+                        c_neto.fill = cyan_fill # Color vertical
                         
                         r_idx += 1
                         
-                    # --- FILA DE SUMAS TOTALES ---
-                    c_idx = col_offset
-                    c_suma_v = ws.cell(row=r_idx, column=c_idx, value="Suma total")
-                    c_suma_v.font = header_font
-                    c_suma_v.fill = cyan_fill
-                    c_idx += 1
+                    # --- FILA DE SUMAS TOTALES PIE DE PÁGINA ---
+                    last_row = r_idx - 1
                     
-                    for p in precios_ventas:
-                        c = ws.cell(row=r_idx, column=c_idx, value=suma_qty_v_tot[p])
+                    # Bloque Ventas
+                    c = ws.cell(row=r_idx, column=col_v_fecha, value="Suma total")
+                    c.font, c.fill = header_font, cyan_fill
+                    
+                    for col in range(col_v_qty_start, col_v_total + 1):
+                        col_l = get_column_letter(col)
+                        c = ws.cell(row=r_idx, column=col, value=f"=SUM({col_l}4:{col_l}{last_row})")
                         c.font, c.fill = header_font, cyan_fill
-                        c_idx += 1
                         
-                    c = ws.cell(row=r_idx, column=c_idx, value=gran_suma_v)
+                    # Bloque Devoluciones, Egresos y Netos
+                    c = ws.cell(row=r_idx, column=col_d_fecha, value="Suma total")
                     c.font, c.fill = header_font, cyan_fill
-                    c_idx += 1
-                    c = ws.cell(row=r_idx, column=c_idx, value=gran_total_v_clp)
-                    c.font, c.fill = header_font, cyan_fill
-                    c_idx += 1
                     
-                    c_suma_d = ws.cell(row=r_idx, column=c_idx, value="Suma total")
-                    c_suma_d.font, c_suma_d.fill = header_font, cyan_fill
-                    c_idx += 1
-                    
-                    for p in precios_devs:
-                        c = ws.cell(row=r_idx, column=c_idx, value=suma_qty_d_tot[p])
+                    for col in range(col_d_qty_start, col_neto + 1):
+                        col_l = get_column_letter(col)
+                        c = ws.cell(row=r_idx, column=col, value=f"=SUM({col_l}4:{col_l}{last_row})")
                         c.font, c.fill = header_font, cyan_fill
-                        c_idx += 1
-                        
-                    c = ws.cell(row=r_idx, column=c_idx, value=gran_suma_d)
-                    c.font, c.fill = header_font, cyan_fill
-                    c_idx += 1
-                    c = ws.cell(row=r_idx, column=c_idx, value=gran_total_d_clp)
-                    c.font, c.fill = header_font, cyan_fill
-                    c_idx += 1
                     
-                    c_idx += 1 # Salta Egresos
-                    c = ws.cell(row=r_idx, column=c_idx, value=gran_total_v_clp - gran_total_d_clp)
-                    c.font, c.fill = header_font, cyan_fill
-                    
-                    col_offset = c_idx + 2 # Espacio en blanco antes de la siguiente marca
+                    col_offset = col_neto + 2 # Margen para la siguiente marca
 
             wb.save(output)
-            st.success("✅ ¡Reporte de Conteo generado exitosamente!")
+            st.success("✅ ¡Reporte de Conteo generado exitosamente! Ahora con fórmulas integradas y estilos completos.")
             
             st.download_button(
                 label="📥 Descargar Reporte Cuadrado (Excel)",
