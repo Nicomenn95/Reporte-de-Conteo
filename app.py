@@ -92,8 +92,10 @@ if file_dinamica and file_resumen:
             wb = openpyxl.Workbook()
             wb.remove(wb.active)
             
-            cyan_fill = PatternFill(start_color="00FFFF", end_color="00FFFF", fill_type="solid")
-            brand_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+            # --- NUEVOS ESTILOS DE COLOR ---
+            light_cyan_fill = PatternFill(start_color="CCFFFF", end_color="CCFFFF", fill_type="solid") # Cyan claro (verticales y cabeceras)
+            dark_cyan_fill = PatternFill(start_color="33CCCC", end_color="33CCCC", fill_type="solid")  # Cyan oscuro (Suma total)
+            
             header_font = Font(bold=True)
             center_align = Alignment(horizontal="center", vertical="center")
             
@@ -136,28 +138,28 @@ if file_dinamica and file_resumen:
                     # 1. Título Marca
                     ws.merge_cells(start_row=1, start_column=col_v_fecha, end_row=1, end_column=col_neto)
                     c_marca = ws.cell(row=1, column=col_v_fecha, value=marca)
-                    c_marca.font, c_marca.fill, c_marca.alignment = header_font, brand_fill, center_align
+                    c_marca.font, c_marca.fill, c_marca.alignment = header_font, light_cyan_fill, center_align
                     
                     # 2. Subtítulos
                     ws.merge_cells(start_row=2, start_column=col_v_fecha, end_row=2, end_column=col_v_total)
                     c_ventas = ws.cell(row=2, column=col_v_fecha, value="VENTAS")
-                    c_ventas.font, c_ventas.fill, c_ventas.alignment = header_font, cyan_fill, center_align
+                    c_ventas.font, c_ventas.fill, c_ventas.alignment = header_font, light_cyan_fill, center_align
                     
                     ws.merge_cells(start_row=2, start_column=col_d_fecha, end_row=2, end_column=col_neto)
                     c_devs = ws.cell(row=2, column=col_d_fecha, value="DEVOLUCIONES")
-                    c_devs.font, c_devs.fill, c_devs.alignment = header_font, cyan_fill, center_align
+                    c_devs.font, c_devs.fill, c_devs.alignment = header_font, light_cyan_fill, center_align
                     
                     # 3. Columnas
                     headers_v = ["Fecha de venta"] + precios_ventas + ["Suma total", "Total Venta CLP"]
                     for i, val in enumerate(headers_v):
                         c = ws.cell(row=3, column=col_v_fecha + i, value=val)
-                        c.font, c.fill = header_font, cyan_fill
+                        c.font, c.fill = header_font, light_cyan_fill
                         ws.column_dimensions[get_column_letter(col_v_fecha + i)].width = 15 if "Fecha" in str(val) or "Total" in str(val) else 8
                         
                     headers_d = ["Fecha de devolucion"] + precios_devs + ["Suma total", "Devolucion total", "Egresos/ingresos", "Total Neto"]
                     for i, val in enumerate(headers_d):
                         c = ws.cell(row=3, column=col_d_fecha + i, value=val)
-                        c.font, c.fill = header_font, cyan_fill
+                        c.font, c.fill = header_font, light_cyan_fill
                         ws.column_dimensions[get_column_letter(col_d_fecha + i)].width = 16 if "Fecha" in str(val) or "Total" in str(val) or "Egreso" in str(val) else 8
                     
                     # --- DATOS DIARIOS CON FÓRMULAS AUTOMÁTICAS ---
@@ -168,7 +170,7 @@ if file_dinamica and file_resumen:
                         
                         # --- Ventas ---
                         c = ws.cell(row=r_idx, column=col_v_fecha, value=fecha.strftime('%d-%m-%Y'))
-                        c.fill = cyan_fill # Color vertical
+                        c.fill = light_cyan_fill # Color vertical
                         
                         for i, p in enumerate(precios_ventas):
                             qty = len(v_dia[v_dia['Valor de venta'] == p])
@@ -184,7 +186,7 @@ if file_dinamica and file_resumen:
                         
                         # --- Devoluciones ---
                         c = ws.cell(row=r_idx, column=col_d_fecha, value=fecha.strftime('%d-%m-%Y'))
-                        c.fill = cyan_fill # Color vertical
+                        c.fill = light_cyan_fill # Color vertical
                         
                         for i, p in enumerate(precios_devs):
                             qty = len(d_dia[d_dia['Valor devolución/anulación'] == p])
@@ -204,7 +206,7 @@ if file_dinamica and file_resumen:
                         # Total Neto
                         f_neto = f"={get_column_letter(col_v_total)}{r_idx}-{get_column_letter(col_d_total)}{r_idx}+{get_column_letter(col_egresos)}{r_idx}"
                         c_neto = ws.cell(row=r_idx, column=col_neto, value=f_neto)
-                        c_neto.fill = cyan_fill # Color vertical
+                        c_neto.fill = light_cyan_fill # Color vertical
                         
                         r_idx += 1
                         
@@ -213,26 +215,26 @@ if file_dinamica and file_resumen:
                     
                     # Bloque Ventas
                     c = ws.cell(row=r_idx, column=col_v_fecha, value="Suma total")
-                    c.font, c.fill = header_font, cyan_fill
+                    c.font, c.fill = header_font, dark_cyan_fill
                     
                     for col in range(col_v_qty_start, col_v_total + 1):
                         col_l = get_column_letter(col)
                         c = ws.cell(row=r_idx, column=col, value=f"=SUM({col_l}4:{col_l}{last_row})")
-                        c.font, c.fill = header_font, cyan_fill
+                        c.font, c.fill = header_font, dark_cyan_fill
                         
                     # Bloque Devoluciones, Egresos y Netos
                     c = ws.cell(row=r_idx, column=col_d_fecha, value="Suma total")
-                    c.font, c.fill = header_font, cyan_fill
+                    c.font, c.fill = header_font, dark_cyan_fill
                     
                     for col in range(col_d_qty_start, col_neto + 1):
                         col_l = get_column_letter(col)
                         c = ws.cell(row=r_idx, column=col, value=f"=SUM({col_l}4:{col_l}{last_row})")
-                        c.font, c.fill = header_font, cyan_fill
+                        c.font, c.fill = header_font, dark_cyan_fill
                     
                     col_offset = col_neto + 2 # Margen para la siguiente marca
 
             wb.save(output)
-            st.success("✅ ¡Reporte de Conteo generado exitosamente! Ahora con fórmulas integradas y estilos completos.")
+            st.success("✅ ¡Reporte de Conteo generado exitosamente! Ahora con las fórmulas y los colores idénticos a la plantilla.")
             
             st.download_button(
                 label="📥 Descargar Reporte Cuadrado (Excel)",
